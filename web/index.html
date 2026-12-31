@@ -158,6 +158,43 @@
           <section class="settings-card">
             <div class="card-heading">
               <span class="card-icon"><svg><use href="#i-spark"></use></svg></span>
+              <div><h3>Распознавание кодов</h3><p>Как разбирать вставленный текст</p></div>
+            </div>
+            <div class="import-mode" id="importMode" role="radiogroup" aria-label="Способ распознавания">
+              <button class="mode-option" type="button" role="radio" data-mode="local">
+                <span class="mode-name">Встроенный разборщик</span>
+                <span class="mode-hint">Без интернета, по строкам «Название: код»</span>
+              </button>
+              <button class="mode-option" type="button" role="radio" data-mode="ai">
+                <span class="mode-name">ИИ</span>
+                <span class="mode-hint">Провайдер и модель из настроек ниже</span>
+              </button>
+            </div>
+            <div class="llm-fields" id="llmFields">
+              <label class="field">
+                <span class="field-label">Провайдер</span>
+                <select id="llmProvider"></select>
+              </label>
+              <label class="field">
+                <span class="field-label">Адрес API <em>OpenAI-совместимый</em></span>
+                <input id="llmBaseUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://openrouter.ai/api/v1" />
+              </label>
+              <label class="field">
+                <span class="field-label">Модель</span>
+                <input id="llmModel" type="text" autocomplete="off" list="llmModelList" placeholder="openai/gpt-4o-mini" />
+                <datalist id="llmModelList"></datalist>
+              </label>
+              <label class="field">
+                <span class="field-label">Ключ API</span>
+                <input id="llmApiKey" type="password" autocomplete="off" placeholder="sk-…" />
+              </label>
+              <p class="hint" id="llmHint">Ключ хранится только на этом устройстве. Текст из модалки «Добавить коды из текста» отправляется выбранному провайдеру.</p>
+            </div>
+          </section>
+
+          <section class="settings-card">
+            <div class="card-heading">
+              <span class="card-icon"><svg><use href="#i-spark"></use></svg></span>
               <div><h3>Оформление</h3><p>Тема приложения</p></div>
             </div>
             <div class="theme-grid" id="themeGrid" role="radiogroup" aria-label="Тема приложения"></div>
@@ -180,7 +217,7 @@
               <img src="icons/mark.svg" alt="" width="40" height="40" />
               <div>
                 <h3>Таблица кодов</h3>
-                <p>Версия <span id="appVersion">1.3.0</span> · работает офлайн</p>
+                <p>Версия <span id="appVersion">1.4.0</span> · работает офлайн</p>
               </div>
             </div>
             <p class="hint">Все данные хранятся только на этом устройстве. Приложение не отправляет их в сеть.</p>
@@ -346,10 +383,18 @@
           <textarea id="textImportText" rows="10" placeholder="Название: 123 456 789" required></textarea>
         </label>
         <p class="hint" id="textImportHint">Строки вида «Название: 123 456 789». Двойной код собирается по текущим ИОФ и ДР.</p>
+        <div class="import-mode import-mode-inline" id="textImportMode" role="radiogroup" aria-label="Способ распознавания">
+          <button class="mode-option" type="button" role="radio" data-mode="local">
+            <span class="mode-name">Встроенный</span>
+          </button>
+          <button class="mode-option" type="button" role="radio" data-mode="ai">
+            <span class="mode-name">ИИ</span>
+          </button>
+        </div>
         <p class="form-error" id="textImportError" role="alert" hidden></p>
         <div class="sheet-actions">
           <button class="btn btn-ghost" type="button" data-close="textImportModal">Отмена</button>
-          <button class="btn btn-primary" type="submit"><svg><use href="#i-plus"></use></svg> Добавить</button>
+          <button class="btn btn-primary" type="submit"><svg><use href="#i-plus"></use></svg><span>Добавить</span></button>
         </div>
       </form>
     </div>

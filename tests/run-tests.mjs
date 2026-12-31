@@ -13,9 +13,13 @@ import {
   iofDigit,
   isValidCode,
   makePersonalCode,
+  llmEndpoint,
   parseCodesText,
+  parseCodesWithLlm,
   parseImport,
   placeSuggestions,
+  rowsFromLlm,
+  sanitizeLlm,
   sanitizeRow,
   sanitizeSettings,
   summarize,
@@ -30,15 +34,18 @@ const energyText = readFileSync(new URL('./fixtures/energy-resource-2026-11-08.t
 let passed = 0;
 const failures = [];
 
+const pending = [];
 function test(name, fn) {
-  try {
-    fn();
-    passed += 1;
-    console.log(`  ✓ ${name}`);
-  } catch (error) {
-    failures.push({ name, error });
-    console.log(`  ✗ ${name}`);
-  }
+  pending.push((async () => {
+    try {
+      await fn();
+      passed += 1;
+      console.log(`  ✓ ${name}`);
+    } catch (error) {
+      failures.push({ name, error });
+      console.log(`  ✗ ${name}`);
+    }
+  })());
 }
 
 function row(overrides = {}) {
@@ -255,7 +262,8 @@ test('parseImport принимает полный экспорт', () => {
   const parsed = parseImport(raw);
   assert.equal(parsed.rows.length, 1);
   assert.equal(parsed.rows[0].name, 'Код');
-  assert.deepEqual(parsed.settings, { iof: 'И', dr: 'Д', places: ['Место'], theme: 'dark' });
+  assert.deepEqual(parsed.settings, { ...sanitizeSettings(null), iof: 'И', dr: 'Д', places: ['Место'] });
+  assert.equal(parsed.settings.importMode, 'local');
 });
 test('parseImport принимает простой массив', () => {
   const parsed = parseImport('[{"name":"Код","codes":["123456789"],"date":"14.03.2026"}]');
@@ -270,7 +278,11 @@ test('parseImport сообщает об ошибке', () => {
 test('экспорт и повторный импорт сохраняют данные', () => {
   const state = {
     rows: [row()],
-    settings: { iof: 'И', dr: '04111978', places: ['Ленинградская область Мурино'], theme: 'dark' },
+    settings: {
+      iof: 'И', dr: '04111978', places: ['Ленинградская область Мурино'], theme: 'dark',
+      importMode: 'ai',
+      llm: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-test' },
+    },
   };
   const json = exportJSON(state, new Date('2026-11-14T00:00:00Z'));
   const parsed = parseImport(json);
@@ -308,6 +320,80 @@ test('summarize считает записи, коды и даты', () => {
   ]), { count: 2, dates: 2, codes: 3 });
 });
 
+console.log('\nРаспознавание ИИ');
+test('sanitizeLlm чистит провайдера, адрес и ключ', () => {
+  assert.deepEqual(sanitizeLlm(null), DEFAULT_SETTINGS.llm);
+  assert.equal(sanitizeLlm({ provider: 'neon' }).provider, DEFAULT_SETTINGS.llm.provider);
+  const llm = sanitizeLlm({ provider: 'custom', baseUrl: ' https://example.com/v1/// ', model: ' my-model ', apiKey: ' sk-1 ' });
+  assert.deepEqual(llm, { provider: 'custom', baseUrl: 'https://example.com/v1', model: 'my-model', apiKey: 'sk-1' });
+});
+test('llmEndpoint дописывает /chat/completions один раз', () => {
+  assert.equal(llmEndpoint('https://api.openai.com/v1'), 'https://api.openai.com/v1/chat/completions');
+  assert.equal(llmEndpoint('https://api.openai.com/v1/chat/completions'), 'https://api.openai.com/v1/chat/completions');
+  assert.equal(llmEndpoint('  '), '');
+});
+test('rowsFromLlm проверяет коды и отбрасывает мусор', () => {
+  const rows = rowsFromLlm([
+    { name: ' Восстановление тела ', codes: ['327 982 725', '327982725', '12345', 'abc'] },
+    { name: 'Без кода', codes: ['12 34'] },
+    { name: '', codes: ['111 222 333'] },
+    { name: 'Двойной', code: '698-275-512' },
+    'строка',
+  ], '2026-11-14');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].name, 'Восстановление тела');
+  assert.deepEqual(rows[0].codes, ['327 982 725']);
+  assert.equal(rows[0].date, '2026-11-14');
+  assert.deepEqual(rows[1].codes, ['698 275 512']);
+});
+test('parseCodesWithLlm шлёт запрос на выбранный адрес и разбирает ответ', async () => {
+  let seen = null;
+  const fakeFetch = async (url, init) => {
+    seen = { url, init };
+    return {
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: '```json\n[{"name":"Код А","codes":["123 456 789"]}]\n```' } }],
+      }),
+    };
+  };
+  const llm = { provider: 'custom', baseUrl: 'https://example.com/v1', model: 'my-model', apiKey: 'sk-test' };
+  const parsed = await parseCodesWithLlm('Код А 123456789', { date: '2026-11-14', llm }, fakeFetch);
+  assert.equal(seen.url, 'https://example.com/v1/chat/completions');
+  assert.equal(seen.init.headers.Authorization, 'Bearer sk-test');
+  const body = JSON.parse(seen.init.body);
+  assert.equal(body.model, 'my-model');
+  assert.equal(body.messages[0].role, 'system');
+  assert.equal(parsed.rows.length, 1);
+  assert.equal(parsed.rows[0].name, 'Код А');
+  assert.deepEqual(parsed.rows[0].codes, ['123 456 789']);
+});
+test('parseCodesWithLlm отдаёт понятные ошибки', async () => {
+  const llm = { provider: 'custom', baseUrl: 'https://example.com/v1', model: 'm', apiKey: '' };
+  await assert.rejects(() => parseCodesWithLlm('   ', { llm }, async () => ({})), /Вставьте/);
+  await assert.rejects(
+    () => parseCodesWithLlm('текст', { llm }, async () => { throw new Error('net'); }),
+    /Нет связи/,
+  );
+  await assert.rejects(
+    () => parseCodesWithLlm('текст', { llm }, async () => ({ ok: false, status: 401, json: async () => ({ error: { message: 'bad key' } }) })),
+    /401: bad key/,
+  );
+  await assert.rejects(
+    () => parseCodesWithLlm('текст', { llm }, async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: 'не json' } }] }) })),
+    /Не удалось разобрать/,
+  );
+  await assert.rejects(
+    () => parseCodesWithLlm('текст', { llm }, async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: '[]' } }] }) })),
+    /не нашла записей/,
+  );
+  await assert.rejects(
+    () => parseCodesWithLlm('текст', { llm: { ...llm, baseUrl: '' } }, async () => ({})),
+    /адрес API/,
+  );
+});
+
+await Promise.all(pending);
 console.log(`\nИтого: ${passed} успешно, ${failures.length} с ошибкой`);
 if (failures.length) {
   for (const { name, error } of failures) {

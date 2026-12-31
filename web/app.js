@@ -11,6 +11,8 @@ import {
   formatPlace,
   makeId,
   parseCodesText,
+  parseCodesWithLlm,
+  LLM_PROVIDERS,
   parseImport,
   placeSuggestions,
   sanitizeRow,
@@ -112,6 +114,15 @@ const el = {
   newPlaceInput: $('#newPlaceInput'),
   addPlaceBtn: $('#addPlaceBtn'),
   themeGrid: $('#themeGrid'),
+  importMode: $('#importMode'),
+  textImportMode: $('#textImportMode'),
+  llmFields: $('#llmFields'),
+  llmProvider: $('#llmProvider'),
+  llmBaseUrl: $('#llmBaseUrl'),
+  llmModel: $('#llmModel'),
+  llmModelList: $('#llmModelList'),
+  llmApiKey: $('#llmApiKey'),
+  llmHint: $('#llmHint'),
   resetBtn: $('#resetBtn'),
   dataStats: $('#dataStats'),
   appVersion: $('#appVersion'),
@@ -695,6 +706,8 @@ function showTable() {
 function renderSettings() {
   applyTheme(state.data.settings.theme);
   renderThemeOptions();
+  renderImportSettings();
+  renderImportMode();
   el.defaultIof.value = state.data.settings.iof;
   el.defaultDr.value = state.data.settings.dr;
   el.appVersion.textContent = APP_VERSION;
@@ -841,13 +854,93 @@ function pickImportFile() {
   el.importFile.click();
 }
 
+/* ---------- Распознавание кодов: режим и настройки ИИ ---------- */
+
 const TEXT_IMPORT_HINT = 'Строки вида «Название: 123 456 789». Двойной код собирается по текущим ИОФ и ДР.';
+
+function importMode() {
+  return state.data.settings.importMode === 'ai' ? 'ai' : 'local';
+}
+
+function renderImportMode() {
+  const mode = importMode();
+  for (const group of [el.importMode, el.textImportMode]) {
+    if (!group) continue;
+    $$('.mode-option', group).forEach((btn) => {
+      btn.setAttribute('aria-checked', String(btn.dataset.mode === mode));
+    });
+  }
+  if (el.llmFields) el.llmFields.hidden = mode !== 'ai';
+}
+
+function chooseImportMode(mode) {
+  if (mode !== 'ai' && mode !== 'local') return;
+  if (state.data.settings.importMode === mode) return;
+  state.data.settings.importMode = mode;
+  persist();
+  renderImportMode();
+  updateLlmHint();
+  updateTextImportHint();
+  if (mode === 'ai' && !state.data.settings.llm.apiKey && state.data.settings.llm.provider !== 'custom') {
+    toast('Укажите ключ API в настройках');
+  }
+}
+
+function renderImportSettings() {
+  const llm = state.data.settings.llm;
+  if (!el.llmProvider) return;
+  el.llmProvider.innerHTML = LLM_PROVIDERS.map((item) => `<option value="${item.key}">${item.label}</option>`).join('');
+  el.llmProvider.value = llm.provider;
+  el.llmBaseUrl.value = llm.baseUrl;
+  el.llmModel.value = llm.model;
+  el.llmApiKey.value = llm.apiKey;
+  renderModelList(llm.provider);
+  updateLlmHint();
+}
+
+function renderModelList(provider) {
+  const item = LLM_PROVIDERS.find((entry) => entry.key === provider);
+  el.llmModelList.innerHTML = (item ? item.models : []).map((model) => `<option value="${model}"></option>`).join('');
+}
+
+function chooseLlmProvider(provider) {
+  const item = LLM_PROVIDERS.find((entry) => entry.key === provider) || LLM_PROVIDERS[0];
+  const llm = state.data.settings.llm;
+  llm.provider = item.key;
+  if (item.key !== 'custom') {
+    llm.baseUrl = item.baseUrl;
+    if (item.models.length && !item.models.includes(llm.model)) llm.model = item.model;
+  }
+  persist();
+  renderImportSettings();
+}
+
+function scheduleLlmSave() {
+  const llm = state.data.settings.llm;
+  llm.provider = el.llmProvider.value;
+  llm.baseUrl = el.llmBaseUrl.value.trim();
+  llm.model = el.llmModel.value.trim();
+  llm.apiKey = el.llmApiKey.value.trim();
+  persistSoon();
+}
+
+function updateLlmHint() {
+  if (!el.llmHint) return;
+  const llm = state.data.settings.llm;
+  if (importMode() === 'local') {
+    el.llmHint.textContent = 'Встроенный разборщик работает без интернета. Переключите на «ИИ», чтобы подключить провайдера.';
+    return;
+  }
+  const model = llm.model || 'модель не указана';
+  el.llmHint.textContent = `Ключ хранится только на этом устройстве. Текст из «Добавить коды из текста» уходит выбранной модели (${model}) на указанный адрес API.`;
+}
 
 function textImportOptions() {
   return {
     date: el.textImportDate.value,
     iof: state.data.settings.iof,
     dr: state.data.settings.dr,
+    llm: state.data.settings.llm,
   };
 }
 
@@ -860,14 +953,22 @@ function openTextImport() {
   el.textImportText.value = '';
   el.textImportHint.textContent = TEXT_IMPORT_HINT;
   setError(el.textImportError, '');
+  renderImportMode();
+  updateTextImportHint();
   openModal('textImportModal');
   window.setTimeout(() => el.textImportText.focus({ preventScroll: true }), 30);
 }
 
 function updateTextImportHint() {
   const text = el.textImportText.value;
+  const base = importMode() === 'ai' ? 'ИИ разберёт текст при нажатии «Добавить».' : '';
   if (!text.trim()) {
-    el.textImportHint.textContent = TEXT_IMPORT_HINT;
+    el.textImportHint.textContent = base || TEXT_IMPORT_HINT;
+    return;
+  }
+  if (importMode() === 'ai') {
+    const model = state.data.settings.llm.model || 'модель не указана';
+    el.textImportHint.textContent = `${base} Модель: ${model}.`;
     return;
   }
   const parsed = parseCodesText(text, textImportOptions());
@@ -881,28 +982,10 @@ function updateTextImportHint() {
   el.textImportHint.textContent = `Найдено: ${count} ${plural(count, 'запись', 'записи', 'записей')}, ${codes} ${plural(codes, 'код', 'кода', 'кодов')}${warningText}.`;
 }
 
-function submitTextImport(event) {
-  event.preventDefault();
-  setError(el.textImportError, '');
-  const date = el.textImportDate.value;
-  if (!date) {
-    setError(el.textImportError, 'Укажите дату занятия.');
-    el.textImportDate.focus();
-    return;
-  }
-  if (!el.textImportText.value.trim()) {
-    setError(el.textImportError, 'Вставьте список кодов.');
-    el.textImportText.focus();
-    return;
-  }
-  const parsed = parseCodesText(el.textImportText.value, textImportOptions());
-  if (!parsed.rows.length) {
-    setError(el.textImportError, parsed.warnings[0] || 'В тексте не найдено ни одной записи с кодом.');
-    return;
-  }
+function addParsedRows(rows) {
   const seen = new Set(state.data.rows.map(recordKey));
   const fresh = [];
-  for (const row of parsed.rows) {
+  for (const row of rows) {
     const key = recordKey(row);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -910,7 +993,7 @@ function submitTextImport(event) {
   }
   if (!fresh.length) {
     setError(el.textImportError, 'Все найденные записи уже есть в таблице.');
-    return;
+    return false;
   }
   state.data.rows.push(...fresh);
   persist();
@@ -918,9 +1001,85 @@ function submitTextImport(event) {
   renderDateFilter();
   applyFilters();
   renderDataStats();
-  const skipped = parsed.rows.length - fresh.length;
+  const skipped = rows.length - fresh.length;
   const skippedText = skipped ? `, пропущено: ${skipped}` : '';
   toast(`Добавлено: ${fresh.length} ${plural(fresh.length, 'запись', 'записи', 'записей')}${skippedText}`);
+  return true;
+}
+
+/**
+ * В Android WebView page origin — appassets.androidplatform.net, поэтому прямой fetch
+ * к API провайдеров упирается в CORS. В приложении запрос идёт через нативный мост.
+ */
+function llmFetch(url, init) {
+  const bridge = window.CodeTableBridge;
+  if (!bridge || typeof bridge.llmPost !== 'function') return fetch(url, init);
+  return new Promise((resolve, reject) => {
+    let data;
+    try {
+      data = JSON.parse(bridge.llmPost(url, init?.headers?.Authorization || '', init?.body || ''));
+    } catch (_) {
+      reject(new Error('network'));
+      return;
+    }
+    if (!data || !data.status) {
+      reject(new Error(data?.body || 'network'));
+      return;
+    }
+    resolve({
+      ok: Boolean(data.ok),
+      status: data.status,
+      json: async () => {
+        try { return JSON.parse(data.body || '{}'); } catch (_) { return {}; }
+      },
+    });
+  });
+}
+
+let textImportBusy = false;
+
+async function submitTextImport(event) {
+  event.preventDefault();
+  if (textImportBusy) return;
+  setError(el.textImportError, '');
+  const date = el.textImportDate.value;
+  if (!date) {
+    setError(el.textImportError, 'Укажите дату занятия.');
+    el.textImportDate.focus();
+    return;
+  }
+  const text = el.textImportText.value;
+  if (!text.trim()) {
+    setError(el.textImportError, 'Вставьте список кодов.');
+    el.textImportText.focus();
+    return;
+  }
+  if (importMode() === 'ai') {
+    const submit = el.textImportForm.querySelector('button[type="submit"]');
+    const label = submit.querySelector('span') || submit;
+    const original = label.textContent;
+    textImportBusy = true;
+    submit.disabled = true;
+    label.textContent = 'Распознаю…';
+    setError(el.textImportError, '');
+    try {
+      const parsed = await parseCodesWithLlm(text, textImportOptions(), llmFetch);
+      addParsedRows(parsed.rows);
+    } catch (error) {
+      setError(el.textImportError, error.message || 'Не удалось распознать текст через ИИ.');
+    } finally {
+      textImportBusy = false;
+      submit.disabled = false;
+      label.textContent = original;
+    }
+    return;
+  }
+  const parsed = parseCodesText(text, textImportOptions());
+  if (!parsed.rows.length) {
+    setError(el.textImportError, parsed.warnings[0] || 'В тексте не найдено ни одной записи с кодом.');
+    return;
+  }
+  addParsedRows(parsed.rows);
 }
 
 function resetToSample() {
@@ -1128,6 +1287,26 @@ function bindEvents() {
   el.textImportForm.addEventListener('submit', submitTextImport);
   el.textImportText.addEventListener('input', updateTextImportHint);
   el.textImportDate.addEventListener('change', updateTextImportHint);
+
+  el.importMode.addEventListener('click', (event) => {
+    const option = event.target.closest('.mode-option');
+    if (option) chooseImportMode(option.dataset.mode);
+  });
+  el.textImportMode.addEventListener('click', (event) => {
+    const option = event.target.closest('.mode-option');
+    if (option) chooseImportMode(option.dataset.mode);
+  });
+  el.llmProvider.addEventListener('change', () => {
+    chooseLlmProvider(el.llmProvider.value);
+    updateTextImportHint();
+  });
+  for (const input of [el.llmBaseUrl, el.llmModel, el.llmApiKey]) {
+    input.addEventListener('input', () => {
+      scheduleLlmSave();
+      updateLlmHint();
+      updateTextImportHint();
+    });
+  }
   el.importFile.addEventListener('change', async () => {
     const file = el.importFile.files && el.importFile.files[0];
     if (!file) return;

@@ -419,6 +419,64 @@ public class MainActivity extends Activity {
             });
         }
 
+        /**
+         * POST-запрос к API выбранного пользователем провайдера ИИ.
+         * Выполняется в нативном потоке моста, поэтому не зависит от CORS WebView.
+         * Возвращает {"ok":true,"status":200,"body":"..."} или {"ok":false,"status":0,"body":"..."}.
+         */
+        @android.webkit.JavascriptInterface
+        public String llmPost(final String url, final String auth, final String body) {
+            java.net.HttpURLConnection conn = null;
+            try {
+                java.net.URL target = new java.net.URL(url);
+                if (!"https".equalsIgnoreCase(target.getProtocol())
+                        && !"http".equalsIgnoreCase(target.getProtocol())) {
+                    return "{\"ok\":false,\"status\":0,\"body\":\"bad protocol\"}";
+                }
+                conn = (java.net.HttpURLConnection) target.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(90000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                if (auth != null && !auth.isEmpty()) conn.setRequestProperty("Authorization", auth);
+                byte[] payload = (body != null ? body : "").getBytes(StandardCharsets.UTF_8);
+                conn.setFixedLengthStreamingMode(payload.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(payload);
+                }
+                int status = conn.getResponseCode();
+                InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                String text = "";
+                if (in != null) {
+                    try (InputStream stream = in) {
+                        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                        byte[] chunk = new byte[4096];
+                        int read;
+                        while ((read = stream.read(chunk)) != -1) buffer.write(chunk, 0, read);
+                        text = buffer.toString("UTF-8");
+                    }
+                }
+                JSONObject result = new JSONObject();
+                result.put("ok", status >= 200 && status < 300);
+                result.put("status", status);
+                result.put("body", text);
+                return result.toString();
+            } catch (Exception e) {
+                try {
+                    JSONObject result = new JSONObject();
+                    result.put("ok", false);
+                    result.put("status", 0);
+                    result.put("body", e.getMessage() != null ? e.getMessage() : "network error");
+                    return result.toString();
+                } catch (Exception ignored) {
+                    return "{\"ok\":false,\"status\":0,\"body\":\"network error\"}";
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+
         @android.webkit.JavascriptInterface
         public void ready() {
             // страница запустилась; можно использовать для диагностики

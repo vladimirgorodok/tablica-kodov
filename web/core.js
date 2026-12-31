@@ -2,7 +2,7 @@
 // Модуль используется и в браузере, и в Node-тестах.
 
 export const STORAGE_KEY = 'codeTable.v1';
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.4.0';
 
 export const FLAGS = [
   { key: 'funnel', label: 'Воронка', short: 'В', hint: 'Показать записи без отметки «Воронка»' },
@@ -20,11 +20,55 @@ export const THEMES = [
 
 export const DEFAULT_THEME = 'dark';
 
+/**
+ * Провайдеры ИИ с OpenAI-совместимым API /chat/completions.
+ * baseUrl и model подставляются при выборе провайдера в настройках.
+ */
+export const LLM_PROVIDERS = [
+  {
+    key: 'openrouter',
+    label: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'openai/gpt-4o-mini',
+    models: ['openai/gpt-4o-mini', 'google/gemini-2.0-flash-001', 'anthropic/claude-3.5-haiku'],
+  },
+  {
+    key: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'],
+  },
+  {
+    key: 'deepseek',
+    label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+  },
+  {
+    key: 'custom',
+    label: 'Свой (OpenAI-совместимый)',
+    baseUrl: '',
+    model: '',
+    models: [],
+  },
+];
+
+export const DEFAULT_LLM = {
+  provider: 'openrouter',
+  baseUrl: 'https://openrouter.ai/api/v1',
+  model: 'openai/gpt-4o-mini',
+  apiKey: '',
+};
+
 export const DEFAULT_SETTINGS = {
   iof: 'Владимир Владимирович Кравченко',
   dr: '04111978',
   places: ['Ленинградская область Мурино'],
   theme: DEFAULT_THEME,
+  importMode: 'local',
+  llm: DEFAULT_LLM,
 };
 
 /** Оставляет только цифры кода. */
@@ -317,6 +361,103 @@ export function parseCodesText(text, options = {}) {
   return { rows, warnings };
 }
 
+/* ============================ ИИ-разбор списка кодов ============================ */
+
+/** Инструкция для модели: вернуть только JSON-массив записей. */
+export function buildLlmMessages(text) {
+  return [
+    {
+      role: 'system',
+      content: [
+        'Ты разбираешь список кодов из текста эфира или занятия на структурированные записи.',
+        'Верни ТОЛЬКО JSON-массив без пояснений и без markdown: [{"name": "...", "codes": ["123 456 789"]}]',
+        'Правила: name — короткое название записи без эмодзи, нумерации и лишних двоеточий;',
+        'code — ровно 9 цифр в формате «123 456 789»; коды в тексте могут быть написаны с пробелами, дефисами, слитно или с опечатками — исправляй очевидные ошибки распознавания;',
+        'не путай коды со строками формул вроде «ИОФ + ДР + 3 + 1,4,7 … + 358» — это не отдельные коды, а описание второй части двойного кода;',
+        'если у записи несколько кодов (например двойной код) — перечисли их в codes по порядку;',
+        'записи-заголовки без кодов и мусорные строки пропускай;',
+        'ничего не выдумывай: если кода в тексте нет — не добавляй его.',
+      ].join(' '),
+    },
+    { role: 'user', content: text },
+  ];
+}
+
+/** Достаёт JSON-массив из ответа модели (на случай обёртки ```json ... ```). */
+function extractJsonArray(content) {
+  const raw = String(content ?? '').trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
+  const body = fenced ? fenced[1].trim() : raw;
+  try {
+    return JSON.parse(body);
+  } catch (_) {
+    const start = body.indexOf('[');
+    const end = body.lastIndexOf(']');
+    if (start >= 0 && end > start) {
+      try { return JSON.parse(body.slice(start, end + 1)); } catch (_) { /* ниже */ }
+    }
+    return null;
+  }
+}
+
+/** Записи из ответа модели → обычные строки таблицы (с проверкой кодов). */
+export function rowsFromLlm(list, date) {
+  if (!Array.isArray(list)) return [];
+  const iso = toISODate(date) || date || todayISO();
+  return list
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      const rawCodes = Array.isArray(item.codes) ? item.codes : String(item.codes ?? item.code ?? '').split(/[\n,;]+/);
+      const codes = [...new Set(rawCodes.map(formatCode).filter((code) => isValidCode(code)))];
+      const name = cleanName(item.name);
+      if (!name || !codes.length) return null;
+      return sanitizeRow({ name, codes, date: iso });
+    })
+    .filter(Boolean);
+}
+
+/**
+ * Разбор текста через ИИ (OpenAI-совместимый /chat/completions).
+ * Ключ и запрос уходят только на выбранный пользователем адрес.
+ */
+export async function parseCodesWithLlm(text, options = {}, fetchImpl = globalThis.fetch) {
+  const source = String(text ?? '').trim();
+  if (!source) throw new Error('Вставьте список кодов.');
+  const llm = sanitizeLlm(options.llm);
+  const endpoint = llmEndpoint(llm.baseUrl);
+  if (!endpoint) throw new Error('Укажите адрес API провайдера в настройках.');
+  if (!llm.model) throw new Error('Укажите модель в настройках.');
+  if (typeof fetchImpl !== 'function') throw new Error('Сеть недоступна.');
+  let response;
+  try {
+    response = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(llm.apiKey ? { Authorization: `Bearer ${llm.apiKey}` } : {}),
+      },
+      body: JSON.stringify({ model: llm.model, temperature: 0, messages: buildLlmMessages(source) }),
+    });
+  } catch (_) {
+    throw new Error('Нет связи с провайдером. Проверьте интернет и адрес API.');
+  }
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const data = await response.json();
+      detail = data?.error?.message || data?.message || '';
+    } catch (_) { /* тело не JSON */ }
+    throw new Error(`Провайдер вернул ошибку ${response.status}${detail ? `: ${detail}` : ''}`);
+  }
+  const data = await response.json();
+  const content = data?.choices?.[0]?.message?.content;
+  const list = extractJsonArray(content);
+  if (!Array.isArray(list)) throw new Error('Не удалось разобрать ответ модели.');
+  const rows = rowsFromLlm(list, options.date);
+  if (!rows.length) throw new Error('Модель не нашла записей с кодами.');
+  return { rows, warnings: [] };
+}
+
 /** ISO-дата (2026-03-14) → 14.03.2026. */
 export function formatDateRu(iso) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso ?? ''));
@@ -375,6 +516,28 @@ export function sanitizeRow(row) {
   };
 }
 
+/** Настройки ИИ-разборщика: провайдер, адрес, модель, ключ. */
+export function sanitizeLlm(value) {
+  const source = value && typeof value === 'object' ? value : {};
+  const provider = LLM_PROVIDERS.some((item) => item.key === source.provider)
+    ? source.provider
+    : DEFAULT_LLM.provider;
+  const baseUrl = String(source.baseUrl ?? DEFAULT_LLM.baseUrl).trim().replace(/\/+$/, '');
+  return {
+    provider,
+    baseUrl,
+    model: String(source.model ?? DEFAULT_LLM.model).trim(),
+    apiKey: String(source.apiKey ?? '').trim(),
+  };
+}
+
+/** Адрес запроса: к базовому URL дописывается /chat/completions, если его нет. */
+export function llmEndpoint(baseUrl) {
+  const url = String(baseUrl ?? '').trim().replace(/\/+$/, '');
+  if (!url) return '';
+  return /\/chat\/completions$/.test(url) ? url : `${url}/chat/completions`;
+}
+
 export function sanitizeSettings(value) {
   const source = value && typeof value === 'object' ? value : {};
   const places = Array.isArray(source.places)
@@ -386,6 +549,8 @@ export function sanitizeSettings(value) {
     dr: String(source.dr ?? DEFAULT_SETTINGS.dr).trim() || DEFAULT_SETTINGS.dr,
     places: places.length ? places : [...DEFAULT_SETTINGS.places],
     theme,
+    importMode: source.importMode === 'ai' ? 'ai' : 'local',
+    llm: sanitizeLlm(source.llm),
   };
 }
 
