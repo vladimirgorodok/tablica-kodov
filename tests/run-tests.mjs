@@ -16,6 +16,10 @@ import {
   llmEndpoint,
   parseCodesText,
   parseCodesWithLlm,
+  askAssistant,
+  applyPreview,
+  buildAssistantMessages,
+  parseAssistantReply,
   parseImport,
   placeSuggestions,
   rowsFromLlm,
@@ -390,6 +394,77 @@ test('parseCodesWithLlm отдаёт понятные ошибки', async () =>
   await assert.rejects(
     () => parseCodesWithLlm('текст', { llm: { ...llm, baseUrl: '' } }, async () => ({})),
     /адрес API/,
+  );
+});
+
+console.log('\nИИ-помощник и предпросмотр');
+test('buildAssistantMessages передаёт вопрос и базу', () => {
+  const messages = buildAssistantMessages('Какие коды?', [row()], { date: '2026-11-14' });
+  assert.equal(messages[0].role, 'system');
+  assert.match(messages[0].content, /123 456 789/);
+  assert.equal(messages[1].content, 'Какие коды?');
+});
+test('parseAssistantReply проверяет id удаления и коды добавления', () => {
+  const answer = JSON.stringify({
+    reply: 'Готово',
+    add: [{ name: ' Новый ', codes: ['123456789', '12'] }, { name: '', codes: ['123 456 789'] }],
+    remove: ['r1', 'нет-такого'],
+  });
+  const plan = parseAssistantReply('```json\n' + answer + '\n```', [row()], '2026-11-14');
+  assert.equal(plan.reply, 'Готово');
+  assert.equal(plan.add.length, 1);
+  assert.equal(plan.add[0].name, 'Новый');
+  assert.deepEqual(plan.add[0].codes, ['123 456 789']);
+  assert.deepEqual(plan.remove, ['r1']);
+});
+test('parseAssistantReply принимает обычный текст без JSON', () => {
+  const plan = parseAssistantReply('В базе одна запись.', [row()], '2026-11-14');
+  assert.equal(plan.reply, 'В базе одна запись.');
+  assert.deepEqual(plan.add, []);
+  assert.deepEqual(plan.remove, []);
+});
+test('askAssistant шлёт запрос и возвращает план изменений', async () => {
+  let seen = null;
+  const fakeFetch = async (url, init) => {
+    seen = { url, init };
+    return {
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: JSON.stringify({ reply: 'Добавил', add: [{ name: 'Код Б', codes: ['987 654 321'] }], remove: [] }) } }],
+      }),
+    };
+  };
+  const llm = { provider: 'custom', baseUrl: 'https://example.com/v1', model: 'm', apiKey: 'sk-test' };
+  const plan = await askAssistant('Добавь Код Б 987654321', [row()], { llm, date: '2026-11-14' }, fakeFetch);
+  assert.equal(seen.url, 'https://example.com/v1/chat/completions');
+  assert.equal(seen.init.headers.Authorization, 'Bearer sk-test');
+  const body = JSON.parse(seen.init.body);
+  assert.match(body.messages[0].content, /Тестовый код/);
+  assert.equal(plan.reply, 'Добавил');
+  assert.equal(plan.add.length, 1);
+  assert.equal(plan.add[0].date, '2026-11-14');
+  await assert.rejects(() => askAssistant('   ', [row()], { llm }, fakeFetch), /Введите/);
+});
+test('applyPreview добавляет, дополняет, пропускает и удаляет записи', () => {
+  const rows = [row(), row({ id: 'r2', name: 'Второй', codes: ['111 222 333'], date: '2026-03-31' })];
+  const result = applyPreview(rows, [
+    { target: 'new', name: 'Новый', codes: ['555 666 777'], date: '2026-04-01' },
+    { target: 'r1', name: 'Тестовый код', codes: ['999 888 777', '123 456 789'], date: '2026-03-14', funnel: true, guide: true },
+    { target: 'skip', name: 'Не важно', codes: ['000 000 000'], date: '2026-04-01' },
+  ], ['r2']);
+  assert.equal(result.added, 1);
+  assert.equal(result.updated, 1);
+  assert.equal(result.removed, 1);
+  assert.equal(result.rows.length, 2);
+  assert.ok(!result.rows.some((item) => item.id === 'r2'));
+  const merged = result.rows.find((item) => item.id === 'r1');
+  assert.deepEqual(merged.codes, ['123 456 789', '999 888 777']);
+  assert.equal(merged.guide, true);
+  const fresh = result.rows.find((item) => item.name === 'Новый');
+  assert.deepEqual(fresh.codes, ['555 666 777']);
+  assert.throws(
+    () => applyPreview(rows, [{ target: 'r2', name: 'X', codes: ['123 456 789'], date: '2026-03-31' }], ['r2']),
+    /одновременно/,
   );
 });
 

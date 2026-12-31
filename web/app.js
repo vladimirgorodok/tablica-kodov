@@ -9,9 +9,12 @@ import {
   formatCode,
   formatDateRu,
   formatPlace,
+  isValidCode,
   makeId,
   parseCodesText,
   parseCodesWithLlm,
+  askAssistant,
+  applyPreview,
   LLM_PROVIDERS,
   parseImport,
   placeSuggestions,
@@ -44,6 +47,8 @@ let generateRows = [];
 const generateSelection = new Set();
 let lastGeneratedText = '';
 let confirmAction = null;
+let previewConfig = null;
+let assistantBusy = false;
 let toastTimer = 0;
 let saveTimer = 0;
 let modalReturnFocus = null;
@@ -65,6 +70,25 @@ const el = {
   dateFilter: $('#dateFilter'),
   flagFilters: $('#flagFilters'),
   generateBtn: $('#generateBtn'),
+  assistantBtn: $('#assistantBtn'),
+  assistantModal: $('#assistantModal'),
+  assistantForm: $('#assistantForm'),
+  assistantInput: $('#assistantInput'),
+  assistantLog: $('#assistantLog'),
+  assistantEmpty: $('#assistantEmpty'),
+  assistantError: $('#assistantError'),
+  previewModal: $('#previewModal'),
+  previewEyebrow: $('#previewEyebrow'),
+  previewTitle: $('#previewTitle'),
+  previewHint: $('#previewHint'),
+  previewAddWrap: $('#previewAddWrap'),
+  previewAddTitle: $('#previewAddTitle'),
+  previewAddList: $('#previewAddList'),
+  previewRemoveWrap: $('#previewRemoveWrap'),
+  previewRemoveList: $('#previewRemoveList'),
+  previewError: $('#previewError'),
+  previewBack: $('#previewBack'),
+  previewApply: $('#previewApply'),
   settingsBtn: $('#settingsBtn'),
   settingsBack: $('#settingsBack'),
   rowModal: $('#rowModal'),
@@ -122,7 +146,11 @@ const el = {
   llmModel: $('#llmModel'),
   llmModelList: $('#llmModelList'),
   llmApiKey: $('#llmApiKey'),
+  llmSaveBtn: $('#llmSaveBtn'),
+  llmKeyHint: $('#llmKeyHint'),
   llmHint: $('#llmHint'),
+  aiSettingsDetails: $('#aiSettingsDetails'),
+  aiSettingsSummary: $('#aiSettingsSummary'),
   resetBtn: $('#resetBtn'),
   dataStats: $('#dataStats'),
   appVersion: $('#appVersion'),
@@ -856,7 +884,7 @@ function pickImportFile() {
 
 /* ---------- Распознавание кодов: режим и настройки ИИ ---------- */
 
-const TEXT_IMPORT_HINT = 'Строки вида «Название: 123 456 789». Двойной код собирается по текущим ИОФ и ДР.';
+const TEXT_IMPORT_HINT = 'Строки вида «Название: 123 456 789». Двойной код собирается по текущим ИОФ и ДР. Перед сохранением откроется предпросмотр.';
 
 function importMode() {
   return state.data.settings.importMode === 'ai' ? 'ai' : 'local';
@@ -871,6 +899,18 @@ function renderImportMode() {
     });
   }
   if (el.llmFields) el.llmFields.hidden = mode !== 'ai';
+  updateAiSummary();
+}
+
+function updateAiSummary() {
+  if (!el.aiSettingsSummary) return;
+  const llm = state.data.settings.llm;
+  if (importMode() === 'ai') {
+    const keyText = llm.apiKey ? ' · ключ сохранён' : ' · ключ не указан';
+    el.aiSettingsSummary.textContent = `Режим: ИИ · ${llm.model || 'модель не указана'}${keyText}`;
+  } else {
+    el.aiSettingsSummary.textContent = 'Режим: встроенный разборщик · работает без интернета';
+  }
 }
 
 function chooseImportMode(mode) {
@@ -894,8 +934,10 @@ function renderImportSettings() {
   el.llmBaseUrl.value = llm.baseUrl;
   el.llmModel.value = llm.model;
   el.llmApiKey.value = llm.apiKey;
+  if (el.llmKeyHint) el.llmKeyHint.hidden = true;
   renderModelList(llm.provider);
   updateLlmHint();
+  updateAiSummary();
 }
 
 function renderModelList(provider) {
@@ -922,6 +964,23 @@ function scheduleLlmSave() {
   llm.model = el.llmModel.value.trim();
   llm.apiKey = el.llmApiKey.value.trim();
   persistSoon();
+  updateAiSummary();
+}
+
+/** Явное сохранение ключа: сразу пишем в localStorage, не дожидаясь debounce. */
+function saveLlmKey() {
+  window.clearTimeout(saveTimer);
+  scheduleLlmSave();
+  persist();
+  if (el.llmKeyHint) {
+    el.llmKeyHint.hidden = false;
+    el.llmKeyHint.textContent = state.data.settings.llm.apiKey
+      ? 'Ключ сохранён на этом устройстве.'
+      : 'Ключ пуст — запросы к ИИ идут без авторизации.';
+  }
+  updateLlmHint();
+  updateAiSummary();
+  toast(state.data.settings.llm.apiKey ? 'Ключ ИИ сохранён' : 'Пустой ключ сохранён');
 }
 
 function updateLlmHint() {
@@ -944,10 +1003,6 @@ function textImportOptions() {
   };
 }
 
-function recordKey(row) {
-  return [String(row.name).toLocaleLowerCase('ru'), row.codes.join('|'), row.date].join('::');
-}
-
 function openTextImport() {
   el.textImportDate.value = todayISO();
   el.textImportText.value = '';
@@ -961,7 +1016,7 @@ function openTextImport() {
 
 function updateTextImportHint() {
   const text = el.textImportText.value;
-  const base = importMode() === 'ai' ? 'ИИ разберёт текст при нажатии «Добавить».' : '';
+  const base = importMode() === 'ai' ? 'ИИ разберёт текст при нажатии «Разобрать», затем откроется предпросмотр.' : '';
   if (!text.trim()) {
     el.textImportHint.textContent = base || TEXT_IMPORT_HINT;
     return;
@@ -982,29 +1037,289 @@ function updateTextImportHint() {
   el.textImportHint.textContent = `Найдено: ${count} ${plural(count, 'запись', 'записи', 'записей')}, ${codes} ${plural(codes, 'код', 'кода', 'кодов')}${warningText}.`;
 }
 
-function addParsedRows(rows) {
-  const seen = new Set(state.data.rows.map(recordKey));
-  const fresh = [];
-  for (const row of rows) {
-    const key = recordKey(row);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    fresh.push(row);
+/* ---------- Предпросмотр: редактирование и сопоставление ---------- */
+
+function parsePreviewCodes(value) {
+  const tokens = String(value ?? '').split(/[\n,;]+/).map((part) => part.trim()).filter(Boolean);
+  const codes = [];
+  const bad = [];
+  for (const token of tokens) {
+    const formatted = formatCode(token);
+    if (isValidCode(formatted)) codes.push(formatted);
+    else bad.push(token);
   }
-  if (!fresh.length) {
-    setError(el.textImportError, 'Все найденные записи уже есть в таблице.');
-    return false;
+  return { codes: [...new Set(codes)], bad };
+}
+
+function suggestPreviewTarget(item, rows) {
+  const name = String(item.name || '').toLocaleLowerCase('ru');
+  const codes = new Set((item.codes || []).map(formatCode).filter(isValidCode));
+  if (!name || !codes.size) return 'new';
+  const exact = rows.find((row) => (
+    String(row.name).toLocaleLowerCase('ru') === name
+    && (row.date || '') === (item.date || '')
+    && (row.codes || []).length === codes.size
+    && (row.codes || []).every((code) => codes.has(code))
+  ));
+  if (exact) return 'skip';
+  const match = rows.find((row) => (
+    String(row.name).toLocaleLowerCase('ru') === name
+    || (row.codes || []).some((code) => codes.has(code))
+  ));
+  return match ? match.id : 'new';
+}
+
+function previewTargetOptions(item, rows) {
+  const suggested = item.target || 'new';
+  const ordered = [...rows].sort((a, b) => Number(b.id === suggested) - Number(a.id === suggested));
+  const options = [
+    `<option value="new"${suggested === 'new' ? ' selected' : ''}>Новая запись</option>`,
+    `<option value="skip"${suggested === 'skip' ? ' selected' : ''}>Пропустить</option>`,
+  ];
+  for (const row of ordered) {
+    const codes = (row.codes || []).join(' ');
+    const date = row.date ? ` · ${formatDateRu(row.date)}` : '';
+    options.push(`<option value="${esc(row.id)}"${row.id === suggested ? ' selected' : ''}>Дополнить: ${esc(row.name)} · ${esc(codes)}${esc(date)}</option>`);
   }
-  state.data.rows.push(...fresh);
-  persist();
-  closeModal('textImportModal');
-  renderDateFilter();
-  applyFilters();
-  renderDataStats();
-  const skipped = rows.length - fresh.length;
-  const skippedText = skipped ? `, пропущено: ${skipped}` : '';
-  toast(`Добавлено: ${fresh.length} ${plural(fresh.length, 'запись', 'записи', 'записей')}${skippedText}`);
-  return true;
+  return options.join('');
+}
+
+function renderPreviewAddItem(item, index, rows) {
+  const flags = FLAGS.map((flag) => `
+    <label class="preview-flag">
+      <input type="checkbox" data-field="${flag.key}"${item[flag.key] ? ' checked' : ''} />
+      <span>${flag.label}</span>
+    </label>
+  `).join('');
+  return `
+    <article class="preview-item" data-index="${index}">
+      <div class="preview-item-head">
+        <span class="preview-num">${index + 1}</span>
+        <span class="preview-item-title">${esc(item.name || 'Без названия')}</span>
+      </div>
+      <label class="field">
+        <span class="field-label">Наименование</span>
+        <input type="text" data-field="name" value="${esc(item.name || '')}" autocomplete="off" />
+      </label>
+      <label class="field">
+        <span class="field-label">Коды <em>через запятую, по 9 цифр</em></span>
+        <input type="text" data-field="codes" value="${esc((item.codes || []).join(', '))}" autocomplete="off" />
+      </label>
+      <div class="preview-grid">
+        <label class="field">
+          <span class="field-label">Дата</span>
+          <input type="date" data-field="date" value="${esc(item.date || '')}" />
+        </label>
+        <label class="field">
+          <span class="field-label">Сопоставление</span>
+          <select data-field="target">${previewTargetOptions(item, rows)}</select>
+        </label>
+      </div>
+      <div class="preview-flags">${flags}</div>
+    </article>
+  `;
+}
+
+function openPreview(config) {
+  previewConfig = config;
+  const rows = state.data.rows;
+  const items = config.items || [];
+  const removeRows = config.removeRows || [];
+  el.previewEyebrow.textContent = config.eyebrow || 'Предпросмотр';
+  el.previewTitle.textContent = config.title || 'Проверьте записи';
+  el.previewHint.textContent = config.hint || '';
+  el.previewAddTitle.textContent = config.addTitle || 'Записи';
+  el.previewAddWrap.hidden = !items.length;
+  el.previewAddList.innerHTML = items.map((item, index) => renderPreviewAddItem(item, index, rows)).join('');
+  el.previewRemoveWrap.hidden = !removeRows.length;
+  el.previewRemoveList.innerHTML = removeRows.map((row) => `
+    <label class="preview-remove">
+      <input type="checkbox" data-remove-id="${esc(row.id)}" checked />
+      <span class="preview-remove-copy">
+        <b>${esc(row.name)}</b>
+        <small>${esc((row.codes || []).join(' · ') || 'без кода')}${row.date ? ` · ${esc(formatDateRu(row.date))}` : ''}</small>
+      </span>
+    </label>
+  `).join('');
+  setError(el.previewError, '');
+  el.previewBack.textContent = config.onBack ? 'Назад' : 'Отмена';
+  const applyLabel = $('span', el.previewApply) || el.previewApply;
+  applyLabel.textContent = config.applyLabel || 'Сохранить';
+  openModal('previewModal');
+}
+
+function readPreview() {
+  const items = [];
+  for (const node of $$('.preview-item', el.previewAddList)) {
+    const target = $('[data-field="target"]', node).value;
+    if (target === 'skip') {
+      items.push({ target: 'skip' });
+      continue;
+    }
+    const nameInput = $('[data-field="name"]', node);
+    const name = nameInput.value.trim().replace(/\s+/g, ' ');
+    if (!name) {
+      setError(el.previewError, 'Укажите наименование записи.');
+      nameInput.focus();
+      return null;
+    }
+    const codesInput = $('[data-field="codes"]', node);
+    const { codes, bad } = parsePreviewCodes(codesInput.value);
+    if (bad.length) {
+      setError(el.previewError, `Код «${bad[0]}» должен содержать ровно 9 цифр.`);
+      codesInput.focus();
+      return null;
+    }
+    if (!codes.length) {
+      setError(el.previewError, 'Укажите хотя бы один код из девяти цифр.');
+      codesInput.focus();
+      return null;
+    }
+    const dateInput = $('[data-field="date"]', node);
+    const date = dateInput.value;
+    if (!date) {
+      setError(el.previewError, 'Укажите дату занятия.');
+      dateInput.focus();
+      return null;
+    }
+    if (target !== 'new' && !state.data.rows.some((row) => row.id === target)) {
+      setError(el.previewError, 'Сопоставленная запись не найдена.');
+      return null;
+    }
+    const item = { target, name, codes, date };
+    for (const flag of FLAGS) {
+      const box = $(`[data-field="${flag.key}"]`, node);
+      item[flag.key] = Boolean(box && box.checked);
+    }
+    items.push(item);
+  }
+  const removeIds = $$('[data-remove-id]', el.previewRemoveList)
+    .filter((box) => box.checked)
+    .map((box) => box.dataset.removeId);
+  return { items, removeIds };
+}
+
+function submitPreviewApply() {
+  if (!previewConfig) return;
+  const parsed = readPreview();
+  if (!parsed) return;
+  try {
+    previewConfig.onApply(parsed);
+  } catch (error) {
+    setError(el.previewError, error.message || 'Не удалось применить изменения.');
+  }
+}
+
+function showImportPreview(rows) {
+  const items = rows.map((row) => ({ ...row, target: suggestPreviewTarget(row, state.data.rows) }));
+  openPreview({
+    eyebrow: 'Новые коды',
+    title: 'Предпросмотр записей',
+    hint: 'Проверьте названия, коды и даты. Запись можно исправить или сопоставить с существующей — тогда коды добавятся к ней.',
+    addTitle: 'Найденные записи',
+    items,
+    applyLabel: 'Сохранить',
+    onBack: () => {
+      closeModal('previewModal');
+      openModal('textImportModal');
+    },
+    onApply: ({ items: parsedItems, removeIds }) => {
+      const result = applyPreview(state.data.rows, parsedItems, removeIds);
+      state.data.rows = result.rows;
+      persist();
+      closeModal('previewModal');
+      closeModal('textImportModal');
+      renderDateFilter();
+      applyFilters();
+      renderDataStats();
+      const skipped = parsedItems.filter((item) => item.target === 'skip').length;
+      const skippedText = skipped ? `, пропущено ${skipped}` : '';
+      toast(`Сохранено: новых ${result.added}, дополнено ${result.updated}${skippedText}`);
+    },
+  });
+}
+
+/* ---------- ИИ-помощник ---------- */
+
+function appendAssistantMessage(role, text) {
+  if (el.assistantEmpty) el.assistantEmpty.hidden = true;
+  const msg = document.createElement('div');
+  msg.className = `assistant-msg assistant-msg-${role}`;
+  const who = document.createElement('span');
+  who.className = 'assistant-who';
+  who.textContent = role === 'user' ? 'Вы' : 'Помощник';
+  const body = document.createElement('p');
+  body.textContent = text;
+  msg.append(who, body);
+  el.assistantLog.append(msg);
+  el.assistantLog.scrollTop = el.assistantLog.scrollHeight;
+}
+
+function openAssistant() {
+  setError(el.assistantError, '');
+  openModal('assistantModal');
+  window.setTimeout(() => el.assistantInput.focus({ preventScroll: true }), 30);
+}
+
+async function submitAssistant(event) {
+  event.preventDefault();
+  if (assistantBusy) return;
+  setError(el.assistantError, '');
+  const question = el.assistantInput.value.trim();
+  if (!question) {
+    setError(el.assistantError, 'Введите вопрос или запрос.');
+    el.assistantInput.focus();
+    return;
+  }
+  if (el.assistantEmpty) el.assistantEmpty.hidden = true;
+  appendAssistantMessage('user', question);
+  el.assistantInput.value = '';
+  const submit = el.assistantForm.querySelector('button[type="submit"]');
+  const label = $('span', submit) || submit;
+  const original = label.textContent;
+  assistantBusy = true;
+  submit.disabled = true;
+  label.textContent = 'Думаю…';
+  try {
+    const plan = await askAssistant(
+      question,
+      state.data.rows,
+      { llm: state.data.settings.llm, date: todayISO() },
+      llmFetch,
+    );
+    appendAssistantMessage('assistant', plan.reply);
+    if (plan.add.length || plan.remove.length) {
+      const removeRows = state.data.rows.filter((row) => plan.remove.includes(row.id));
+      const items = plan.add.map((row) => ({ ...row, target: suggestPreviewTarget(row, state.data.rows) }));
+      openPreview({
+        eyebrow: 'ИИ-помощник',
+        title: 'Предпросмотр изменений',
+        hint: 'Проверьте изменения. Записи можно отредактировать и сопоставить с существующими, удаление можно отметить или снять.',
+        addTitle: 'Добавить или дополнить',
+        items,
+        removeRows,
+        applyLabel: 'Применить',
+        onBack: () => closeModal('previewModal'),
+        onApply: ({ items: parsedItems, removeIds }) => {
+          const result = applyPreview(state.data.rows, parsedItems, removeIds);
+          state.data.rows = result.rows;
+          persist();
+          closeModal('previewModal');
+          renderDateFilter();
+          applyFilters();
+          renderDataStats();
+          appendAssistantMessage('assistant', `Применено: добавлено ${result.added}, дополнено ${result.updated}, удалено ${result.removed}.`);
+          toast('Изменения применены');
+        },
+      });
+    }
+  } catch (error) {
+    setError(el.assistantError, error.message || 'Не удалось получить ответ.');
+  } finally {
+    assistantBusy = false;
+    submit.disabled = false;
+    label.textContent = original;
+  }
 }
 
 /**
@@ -1064,7 +1379,8 @@ async function submitTextImport(event) {
     setError(el.textImportError, '');
     try {
       const parsed = await parseCodesWithLlm(text, textImportOptions(), llmFetch);
-      addParsedRows(parsed.rows);
+      closeModal('textImportModal');
+      showImportPreview(parsed.rows);
     } catch (error) {
       setError(el.textImportError, error.message || 'Не удалось распознать текст через ИИ.');
     } finally {
@@ -1079,7 +1395,8 @@ async function submitTextImport(event) {
     setError(el.textImportError, parsed.warnings[0] || 'В тексте не найдено ни одной записи с кодом.');
     return;
   }
-  addParsedRows(parsed.rows);
+  closeModal('textImportModal');
+  showImportPreview(parsed.rows);
 }
 
 function resetToSample() {
@@ -1165,6 +1482,8 @@ function bindEvents() {
   $('#addBtn').addEventListener('click', () => openRowEditor());
   $('#addTopBtn').addEventListener('click', () => openRowEditor());
   el.generateBtn.addEventListener('click', openGenerate);
+  el.assistantBtn.addEventListener('click', openAssistant);
+  el.assistantForm.addEventListener('submit', submitAssistant);
   el.settingsBtn.addEventListener('click', showSettings);
   el.settingsBack.addEventListener('click', showTable);
 
@@ -1307,6 +1626,22 @@ function bindEvents() {
       updateTextImportHint();
     });
   }
+  el.llmApiKey.addEventListener('input', () => {
+    if (!el.llmKeyHint) return;
+    el.llmKeyHint.hidden = false;
+    el.llmKeyHint.textContent = 'Ключ сохраняется… Нажмите «Сохранить ключ», чтобы записать сразу.';
+  });
+  el.llmApiKey.addEventListener('change', () => {
+    window.clearTimeout(saveTimer);
+    scheduleLlmSave();
+    persist();
+  });
+  el.llmSaveBtn.addEventListener('click', saveLlmKey);
+  el.previewBack.addEventListener('click', () => {
+    if (previewConfig && previewConfig.onBack) previewConfig.onBack();
+    else closeModal('previewModal');
+  });
+  el.previewApply.addEventListener('click', submitPreviewApply);
   el.importFile.addEventListener('change', async () => {
     const file = el.importFile.files && el.importFile.files[0];
     if (!file) return;

@@ -68,6 +68,22 @@ async function screenshot(page, name) {
   console.log(`  📸 ${name}`);
 }
 
+async function resetToSample(page) {
+  if (!(await page.locator('.reset-details').evaluate((node) => node.open))) {
+    await page.locator('.reset-details summary').click();
+  }
+  await page.locator('#resetBtn').click();
+  await page.locator('#confirmOk').click();
+  await page.waitForTimeout(120);
+}
+
+async function applyImportPreview(page) {
+  await page.waitForSelector('#previewModal.open');
+  await page.locator('#previewApply').click();
+  await page.locator('#previewModal').waitFor({ state: 'hidden' });
+  await page.locator('#textImportModal').waitFor({ state: 'hidden' });
+}
+
 const { server, port } = await startServer();
 const base = `http://127.0.0.1:${port}`;
 await mkdir(SHOTS, { recursive: true });
@@ -330,9 +346,7 @@ try {
   check('удаление через корзину работает', (await page.locator('#tableBody tr').count()) === 1);
 
   await page.locator('#settingsBtn').click();
-  await page.locator('#resetBtn').click();
-  await page.locator('#confirmOk').click();
-  await page.waitForTimeout(120);
+  await resetToSample(page);
   check('сброс к образцу возвращает 38 записей', (await page.locator('#tableBody tr').count()) === 38);
 
   console.log('\nДобавление кодов из текста');
@@ -345,7 +359,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#textImportHint').textContent.includes('19'));
   check('предпросмотр нашёл 19 записей', (await page.locator('#textImportHint').innerText()).includes('19 записей'));
   await page.locator('#textImportForm button[type="submit"]').click();
-  await page.locator('#textImportModal').waitFor({ state: 'hidden' });
+  await applyImportPreview(page);
   await page.waitForFunction(() => document.querySelectorAll('#tableBody tr').length === 57);
   check('импорт из текста добавил 19 записей', (await page.locator('#tableBody tr').count()) === 57);
   const imported = await page.evaluate(() => JSON.parse(localStorage.getItem('codeTable.v1')).rows.filter((row) => row.date === '2026-11-14'));
@@ -357,13 +371,13 @@ try {
   await page.locator('#textImportDate').fill('2026-11-14');
   await page.locator('#textImportText').fill(etherText);
   await page.locator('#textImportForm button[type="submit"]').click();
-  await page.waitForFunction(() => !document.querySelector('#textImportError').hidden);
-  check('повторный импорт не создаёт дубли', (await page.locator('#textImportError').innerText()).includes('уже есть'));
+  await page.waitForSelector('#previewModal.open');
+  const duplicateTargets = await page.locator('.preview-item select[data-field="target"]').evaluateAll((nodes) => nodes.map((node) => node.value));
+  check('повторный импорт предложено пропустить', duplicateTargets.length === 19 && duplicateTargets.every((value) => value === 'skip'));
+  await page.locator('#previewApply').click();
+  await page.locator('#previewModal').waitFor({ state: 'hidden' });
   check('число записей не изменилось', (await page.locator('#tableBody tr').count()) === 57);
-  await page.locator('#textImportModal .sheet-head [data-close]').click();
-  await page.locator('#resetBtn').click();
-  await page.locator('#confirmOk').click();
-  await page.waitForTimeout(120);
+  await resetToSample(page);
   check('после проверки снова 38 записей', (await page.locator('#tableBody tr').count()) === 38);
 
   console.log('\nСписок с эфира 08.11.2026');
@@ -374,15 +388,13 @@ try {
   await page.waitForFunction(() => document.querySelector('#textImportHint').textContent.includes('10'));
   check('список без двоеточий распознан', (await page.locator('#textImportHint').innerText()).includes('10 записей'));
   await page.locator('#textImportForm button[type="submit"]').click();
-  await page.locator('#textImportModal').waitFor({ state: 'hidden' });
+  await applyImportPreview(page);
   await page.waitForFunction(() => document.querySelectorAll('#tableBody tr').length === 48);
   check('добавлены все 10 кодов', (await page.locator('#tableBody tr').count()) === 48);
   const energyRows = await page.evaluate(() => JSON.parse(localStorage.getItem('codeTable.v1')).rows.filter((row) => row.date === '2026-11-08'));
   check('названия очищены от эмодзи', energyRows.length === 10 && energyRows[0].name === 'Код на активность преобразований' && energyRows[9].name === 'Код на открытие нового мира');
   check('дата эфира сохранена', energyRows.every((row) => row.date === '2026-11-08'));
-  await page.locator('#resetBtn').click();
-  await page.locator('#confirmOk').click();
-  await page.waitForTimeout(120);
+  await resetToSample(page);
   check('после второго списка снова 38 записей', (await page.locator('#tableBody tr').count()) === 38);
   await page.locator('#settingsBack').click();
 

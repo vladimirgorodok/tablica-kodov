@@ -141,7 +141,7 @@ cp android/keystore.example.properties android/keystore.properties
 ANDROID_HOME=/path/to/android-sdk scripts/build-apk.sh
 ```
 
-Результат: `dist/tablica-kodov-v1.4.0.apk`. Скрипт копирует `web/` в assets, собирает ресурсы, dex, выравнивает и подписывает APK. Тот же APK собирается на GitHub Actions (`.github/workflows/apk.yml`, вкладка Actions → Build APK → артефакт `tablica-kodov-apk`); для обновляемой подписи добавьте секреты `KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`, иначе сборка подписывается временным ключом. При первом запуске создаётся `android/release.keystore`. Ключ подписи и `android/keystore.properties` не входят в репозиторий — храните их отдельно, иначе обновления APK получат другую подпись.
+Результат: `dist/tablica-kodov-v1.5.0.apk`. Скрипт копирует `web/` в assets, собирает ресурсы, dex, выравнивает и подписывает APK. Тот же APK собирается на GitHub Actions (`.github/workflows/apk.yml`, вкладка Actions → Build APK → артефакт `tablica-kodov-apk`); для обновляемой подписи добавьте секреты `KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`, иначе сборка подписывается временным ключом. При первом запуске создаётся `android/release.keystore`. Ключ подписи и `android/keystore.properties` не входят в репозиторий — храните их отдельно, иначе обновления APK получат другую подпись.
 
 Сборка через Gradle не обязательна. Ручной пайплайн выбран потому, что `aapt2` из SDK не запускается в ARM64-окружении, где готовился проект.
 

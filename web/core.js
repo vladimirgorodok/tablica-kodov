@@ -2,7 +2,7 @@
 // Модуль используется и в браузере, и в Node-тестах.
 
 export const STORAGE_KEY = 'codeTable.v1';
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 
 export const FLAGS = [
   { key: 'funnel', label: 'Воронка', short: 'В', hint: 'Показать записи без отметки «Воронка»' },
@@ -411,19 +411,21 @@ export function rowsFromLlm(list, date) {
       const codes = [...new Set(rawCodes.map(formatCode).filter((code) => isValidCode(code)))];
       const name = cleanName(item.name);
       if (!name || !codes.length) return null;
-      return sanitizeRow({ name, codes, date: iso });
+      return sanitizeRow({
+        name,
+        codes,
+        date: iso,
+        funnel: item.funnel,
+        guide: item.guide,
+        monad: item.monad,
+      });
     })
     .filter(Boolean);
 }
 
-/**
- * Разбор текста через ИИ (OpenAI-совместимый /chat/completions).
- * Ключ и запрос уходят только на выбранный пользователем адрес.
- */
-export async function parseCodesWithLlm(text, options = {}, fetchImpl = globalThis.fetch) {
-  const source = String(text ?? '').trim();
-  if (!source) throw new Error('Вставьте список кодов.');
-  const llm = sanitizeLlm(options.llm);
+/** Один POST к OpenAI-совместимому /chat/completions. Возвращает content ответа. */
+async function llmChat(llmValue, messages, fetchImpl, temperature = 0) {
+  const llm = sanitizeLlm(llmValue);
   const endpoint = llmEndpoint(llm.baseUrl);
   if (!endpoint) throw new Error('Укажите адрес API провайдера в настройках.');
   if (!llm.model) throw new Error('Укажите модель в настройках.');
@@ -436,7 +438,7 @@ export async function parseCodesWithLlm(text, options = {}, fetchImpl = globalTh
         'Content-Type': 'application/json',
         ...(llm.apiKey ? { Authorization: `Bearer ${llm.apiKey}` } : {}),
       },
-      body: JSON.stringify({ model: llm.model, temperature: 0, messages: buildLlmMessages(source) }),
+      body: JSON.stringify({ model: llm.model, temperature, messages }),
     });
   } catch (_) {
     throw new Error('Нет связи с провайдером. Проверьте интернет и адрес API.');
@@ -450,12 +452,138 @@ export async function parseCodesWithLlm(text, options = {}, fetchImpl = globalTh
     throw new Error(`Провайдер вернул ошибку ${response.status}${detail ? `: ${detail}` : ''}`);
   }
   const data = await response.json();
-  const content = data?.choices?.[0]?.message?.content;
+  return data?.choices?.[0]?.message?.content;
+}
+
+/**
+ * Разбор текста через ИИ (OpenAI-совместимый /chat/completions).
+ * Ключ и запрос уходят только на выбранный пользователем адрес.
+ */
+export async function parseCodesWithLlm(text, options = {}, fetchImpl = globalThis.fetch) {
+  const source = String(text ?? '').trim();
+  if (!source) throw new Error('Вставьте список кодов.');
+  const content = await llmChat(options.llm, buildLlmMessages(source), fetchImpl, 0);
   const list = extractJsonArray(content);
   if (!Array.isArray(list)) throw new Error('Не удалось разобрать ответ модели.');
   const rows = rowsFromLlm(list, options.date);
   if (!rows.length) throw new Error('Модель не нашла записей с кодами.');
   return { rows, warnings: [] };
+}
+
+/* ============================ ИИ-помощник ============================ */
+
+function dbSnapshot(rows) {
+  return (rows || []).map((row) => ({
+    id: row.id,
+    name: row.name,
+    codes: row.codes || [],
+    date: row.date,
+    funnel: Boolean(row.funnel),
+    guide: Boolean(row.guide),
+    monad: Boolean(row.monad),
+  }));
+}
+
+/** Сообщения для ИИ-помощника: вопрос + снимок базы, ответ строго JSON. */
+export function buildAssistantMessages(question, rows, options = {}) {
+  const today = toISODate(options.date) || options.date || todayISO();
+  return [
+    {
+      role: 'system',
+      content: [
+        'Ты ИИ-помощник приложения «Таблица кодов». Отвечай по-русски кратко.',
+        'Верни ТОЛЬКО JSON-объект без markdown и пояснений:',
+        '{"reply":"ответ пользователю","add":[{"name":"...","codes":["123 456 789"],"date":"YYYY-MM-DD","funnel":false,"guide":false,"monad":false}],"remove":["id"]}',
+        'Если пользователь только спрашивает — add и remove оставь пустыми, ответь в reply по данным базы.',
+        'Если просит добавить — заполни add; коды только 9 цифр, формат «123 456 789», не выдумывай коды, которых нет в запросе.',
+        'Если просит удалить — перечисли в remove точные id существующих записей из базы.',
+        'Если для add не указана дата — ставь сегодняшнюю: ' + today + '.',
+        'Если непонятно, какую запись удалить, или данных не хватает — ничего не меняй, объясни в reply.',
+        'База (JSON): ' + JSON.stringify(dbSnapshot(rows)),
+      ].join(' '),
+    },
+    { role: 'user', content: String(question ?? '').trim() },
+  ];
+}
+
+function extractJsonObject(content) {
+  const raw = String(content ?? '').trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
+  const body = fenced ? fenced[1].trim() : raw;
+  try {
+    const parsed = JSON.parse(body);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch (_) {
+    const start = body.indexOf('{');
+    const end = body.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        const parsed = JSON.parse(body.slice(start, end + 1));
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+      } catch (_) { /* ниже */ }
+    }
+    return null;
+  }
+}
+
+/** Ответ помощника → { reply, add, remove } с проверкой id и кодов. */
+export function parseAssistantReply(content, rows, date) {
+  const raw = String(content ?? '').trim();
+  const obj = extractJsonObject(raw);
+  if (!obj) return { reply: raw || 'Модель не дала ответа.', add: [], remove: [] };
+  const knownIds = new Set((rows || []).map((row) => row.id));
+  const rawRemove = Array.isArray(obj.remove) ? obj.remove : [];
+  const remove = [...new Set(rawRemove.map((item) => (typeof item === 'string' ? item : item && item.id)))]
+    .filter((id) => knownIds.has(id));
+  const add = rowsFromLlm(Array.isArray(obj.add) ? obj.add : [], date);
+  const reply = String(obj.reply ?? obj.answer ?? '').trim()
+    || (add.length || remove.length ? 'Готово. Проверьте изменения в предпросмотре.' : 'Готово.');
+  return { reply, add, remove };
+}
+
+/** Запрос к ИИ-помощнику по базе. */
+export async function askAssistant(question, rows, options = {}, fetchImpl = globalThis.fetch) {
+  const source = String(question ?? '').trim();
+  if (!source) throw new Error('Введите вопрос.');
+  const content = await llmChat(options.llm, buildAssistantMessages(source, rows, options), fetchImpl, 0.2);
+  return parseAssistantReply(content, rows, options.date);
+}
+
+/**
+ * Применяет предпросмотр: add — новые/дополненные записи (target: 'new' | 'skip' | id),
+ * removeIds — id записей к удалению. Возвращает новый массив записей.
+ */
+export function applyPreview(rows, items = [], removeIds = []) {
+  const removeSet = new Set(removeIds);
+  const next = (rows || []).map((row) => ({ ...row, codes: [...(row.codes || [])] }));
+  let added = 0;
+  let updated = 0;
+  for (const item of items || []) {
+    const target = item.target || 'new';
+    if (target === 'skip') continue;
+    if (target === 'new') {
+      const row = sanitizeRow({ ...item, id: undefined });
+      if (!row) continue;
+      next.push(row);
+      added += 1;
+      continue;
+    }
+    if (removeSet.has(target)) {
+      throw new Error('Нельзя одновременно дополнить и удалить одну запись.');
+    }
+    const existing = next.find((row) => row.id === target);
+    if (!existing) throw new Error('Сопоставленная запись не найдена. Обновите предпросмотр.');
+    existing.name = item.name || existing.name;
+    existing.date = item.date || existing.date || '';
+    existing.codes = [...new Set([...(existing.codes || []), ...(item.codes || []).map(formatCode).filter(isValidCode)])];
+    for (const flag of FLAGS) {
+      if (typeof item[flag.key] === 'boolean') existing[flag.key] = item[flag.key];
+    }
+    updated += 1;
+  }
+  const result = next.filter((row) => !removeSet.has(row.id));
+  const removed = next.length - result.length;
+  return { rows: result, added, updated, removed };
 }
 
 /** ISO-дата (2026-03-14) → 14.03.2026. */

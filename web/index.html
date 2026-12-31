@@ -46,9 +46,14 @@
           <span class="brand-sub">девять цифр · три отметки</span>
         </span>
       </div>
-      <button class="icon-btn" id="settingsBtn" type="button" aria-label="Настройки">
-        <svg><use href="#i-settings"></use></svg>
-      </button>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="assistantBtn" type="button" aria-label="ИИ-помощник" title="ИИ-помощник">
+          <svg><use href="#i-spark"></use></svg>
+        </button>
+        <button class="icon-btn" id="settingsBtn" type="button" aria-label="Настройки">
+          <svg><use href="#i-settings"></use></svg>
+        </button>
+      </div>
     </header>
 
     <main class="main">
@@ -156,40 +161,47 @@
           </section>
 
           <section class="settings-card">
-            <div class="card-heading">
-              <span class="card-icon"><svg><use href="#i-spark"></use></svg></span>
-              <div><h3>Распознавание кодов</h3><p>Как разбирать вставленный текст</p></div>
-            </div>
-            <div class="import-mode" id="importMode" role="radiogroup" aria-label="Способ распознавания">
-              <button class="mode-option" type="button" role="radio" data-mode="local">
-                <span class="mode-name">Встроенный разборщик</span>
-                <span class="mode-hint">Без интернета, по строкам «Название: код»</span>
-              </button>
-              <button class="mode-option" type="button" role="radio" data-mode="ai">
-                <span class="mode-name">ИИ</span>
-                <span class="mode-hint">Провайдер и модель из настроек ниже</span>
-              </button>
-            </div>
-            <div class="llm-fields" id="llmFields">
-              <label class="field">
-                <span class="field-label">Провайдер</span>
-                <select id="llmProvider"></select>
-              </label>
-              <label class="field">
-                <span class="field-label">Адрес API <em>OpenAI-совместимый</em></span>
-                <input id="llmBaseUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://openrouter.ai/api/v1" />
-              </label>
-              <label class="field">
-                <span class="field-label">Модель</span>
-                <input id="llmModel" type="text" autocomplete="off" list="llmModelList" placeholder="openai/gpt-4o-mini" />
-                <datalist id="llmModelList"></datalist>
-              </label>
-              <label class="field">
-                <span class="field-label">Ключ API</span>
-                <input id="llmApiKey" type="password" autocomplete="off" placeholder="sk-…" />
-              </label>
-              <p class="hint" id="llmHint">Ключ хранится только на этом устройстве. Текст из модалки «Добавить коды из текста» отправляется выбранному провайдеру.</p>
-            </div>
+            <details class="collapse" id="aiSettingsDetails">
+              <summary class="card-heading collapse-summary">
+                <span class="card-icon"><svg><use href="#i-spark"></use></svg></span>
+                <div><h3>Распознавание кодов и ИИ</h3><p id="aiSettingsSummary">Как разбирать текст и помощник по базе</p></div>
+                <span class="collapse-chevron" aria-hidden="true"><svg><use href="#i-chevron"></use></svg></span>
+              </summary>
+              <div class="collapse-body">
+                <div class="import-mode" id="importMode" role="radiogroup" aria-label="Способ распознавания">
+                  <button class="mode-option" type="button" role="radio" data-mode="local">
+                    <span class="mode-name">Встроенный разборщик</span>
+                    <span class="mode-hint">Без интернета, по строкам «Название: код»</span>
+                  </button>
+                  <button class="mode-option" type="button" role="radio" data-mode="ai">
+                    <span class="mode-name">ИИ</span>
+                    <span class="mode-hint">Провайдер и модель из настроек ниже</span>
+                  </button>
+                </div>
+                <div class="llm-fields" id="llmFields">
+                  <label class="field">
+                    <span class="field-label">Провайдер</span>
+                    <select id="llmProvider"></select>
+                  </label>
+                  <label class="field">
+                    <span class="field-label">Адрес API <em>OpenAI-совместимый</em></span>
+                    <input id="llmBaseUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://openrouter.ai/api/v1" />
+                  </label>
+                  <label class="field">
+                    <span class="field-label">Модель</span>
+                    <input id="llmModel" type="text" autocomplete="off" list="llmModelList" placeholder="openai/gpt-4o-mini" />
+                    <datalist id="llmModelList"></datalist>
+                  </label>
+                  <label class="field">
+                    <span class="field-label">Ключ API</span>
+                    <input id="llmApiKey" type="password" autocomplete="off" placeholder="sk-…" />
+                  </label>
+                  <button class="btn btn-small btn-block llm-save-key" id="llmSaveBtn" type="button">Сохранить ключ</button>
+                  <p class="hint" id="llmKeyHint" hidden></p>
+                  <p class="hint" id="llmHint">Ключ хранится только на этом устройстве. Текст из модалки «Добавить коды из текста» отправляется выбранному провайдеру.</p>
+                </div>
+              </div>
+            </details>
           </section>
 
           <section class="settings-card">
@@ -217,11 +229,20 @@
               <img src="icons/mark.svg" alt="" width="40" height="40" />
               <div>
                 <h3>Таблица кодов</h3>
-                <p>Версия <span id="appVersion">1.4.0</span> · работает офлайн</p>
+                <p>Версия <span id="appVersion">1.5.0</span> · работает офлайн</p>
               </div>
             </div>
             <p class="hint">Все данные хранятся только на этом устройстве. Приложение не отправляет их в сеть.</p>
-            <button class="btn btn-danger-ghost" id="resetBtn" type="button">Сбросить к образцу (38 записей)</button>
+            <details class="collapse reset-details">
+              <summary class="collapse-summary collapse-summary-plain">
+                <span>Сброс и обслуживание</span>
+                <span class="collapse-chevron" aria-hidden="true"><svg><use href="#i-chevron"></use></svg></span>
+              </summary>
+              <div class="collapse-body">
+                <p class="hint">Заменяет текущие записи образцом из 38 записей. Настройки и места сохраняются.</p>
+                <button class="btn btn-danger-ghost" id="resetBtn" type="button">Сбросить к образцу (38 записей)</button>
+              </div>
+            </details>
           </section>
         </div>
       </section>
@@ -394,9 +415,71 @@
         <p class="form-error" id="textImportError" role="alert" hidden></p>
         <div class="sheet-actions">
           <button class="btn btn-ghost" type="button" data-close="textImportModal">Отмена</button>
-          <button class="btn btn-primary" type="submit"><svg><use href="#i-plus"></use></svg><span>Добавить</span></button>
+          <button class="btn btn-primary" type="submit"><svg><use href="#i-spark"></use></svg><span>Разобрать</span></button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ИИ-помощник -->
+  <div class="modal" id="assistantModal" aria-hidden="true">
+    <div class="modal-backdrop" data-close="assistantModal"></div>
+    <div class="sheet sheet-tall" role="dialog" aria-modal="true" aria-labelledby="assistantTitle">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <div>
+          <p class="eyebrow">ИИ-помощник</p>
+          <h2 id="assistantTitle">Вопросы по базе</h2>
+        </div>
+        <button class="icon-btn" type="button" data-close="assistantModal" aria-label="Закрыть"><svg><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="sheet-body assistant-body">
+        <div class="assistant-log" id="assistantLog" aria-live="polite">
+          <p class="hint" id="assistantEmpty">Спросите о записях в базе или попросите добавить либо удалить записи. Изменения сначала покажутся в предпросмотре.</p>
+        </div>
+        <form id="assistantForm" novalidate>
+          <label class="field">
+            <span class="field-label">Запрос <em>вопрос или действие</em></span>
+            <textarea id="assistantInput" rows="3" placeholder="Например: какие коды есть за 14.11.2026? Добавь запись «Тест» 123 456 789. Удали запись «Тест»."></textarea>
+          </label>
+          <p class="form-error" id="assistantError" role="alert" hidden></p>
+          <div class="sheet-actions">
+            <button class="btn btn-ghost" type="button" data-close="assistantModal">Закрыть</button>
+            <button class="btn btn-primary" type="submit"><svg><use href="#i-spark"></use></svg><span>Спросить</span></button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Предпросмотр перед сохранением -->
+  <div class="modal modal-top" id="previewModal" aria-hidden="true">
+    <div class="modal-backdrop" data-close="previewModal"></div>
+    <div class="sheet sheet-tall" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <div>
+          <p class="eyebrow" id="previewEyebrow">Предпросмотр</p>
+          <h2 id="previewTitle">Проверьте записи</h2>
+        </div>
+        <button class="icon-btn" type="button" data-close="previewModal" aria-label="Закрыть"><svg><use href="#i-close"></use></svg></button>
+      </div>
+      <div class="sheet-body preview-body">
+        <p class="hint preview-hint" id="previewHint"></p>
+        <div id="previewAddWrap">
+          <h3 class="preview-section-title" id="previewAddTitle">Записи</h3>
+          <div class="preview-list" id="previewAddList"></div>
+        </div>
+        <div id="previewRemoveWrap" hidden>
+          <h3 class="preview-section-title">Удалить записи</h3>
+          <div class="preview-list" id="previewRemoveList"></div>
+        </div>
+        <p class="form-error" id="previewError" role="alert" hidden></p>
+        <div class="sheet-actions sheet-actions-sticky preview-actions">
+          <button class="btn btn-ghost" id="previewBack" type="button">Отмена</button>
+          <button class="btn btn-primary" id="previewApply" type="button"><svg><use href="#i-check"></use></svg><span>Сохранить</span></button>
+        </div>
+      </div>
     </div>
   </div>
 
